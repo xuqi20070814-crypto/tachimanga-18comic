@@ -113,20 +113,24 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
     override fun popularMangaRequest(page: Int): Request =
         GET("$baseUrl/albums?o=mv&page=$page", headers)
 
-    override fun popularMangaSelector(): String = "div.list-col"
+    override fun popularMangaParse(response: Response): MangasPage = mangaListParse(response)
 
-    override fun popularMangaFromElement(element: Element): SManga = elementToManga(element)
+    override fun popularMangaSelector(): String = LIST_ITEM_SELECTOR
 
-    override fun popularMangaNextPageSelector(): String = "link[rel=next]"
+    override fun popularMangaFromElement(element: Element): SManga = requireManga(element)
+
+    override fun popularMangaNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     override fun latestUpdatesRequest(page: Int): Request =
         GET("$baseUrl/albums?o=mr&page=$page", headers)
 
-    override fun latestUpdatesSelector(): String = popularMangaSelector()
+    override fun latestUpdatesParse(response: Response): MangasPage = mangaListParse(response)
 
-    override fun latestUpdatesFromElement(element: Element): SManga = elementToManga(element)
+    override fun latestUpdatesSelector(): String = LIST_ITEM_SELECTOR
 
-    override fun latestUpdatesNextPageSelector(): String = popularMangaNextPageSelector()
+    override fun latestUpdatesFromElement(element: Element): SManga = requireManga(element)
+
+    override fun latestUpdatesNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     // endregion
 
@@ -157,18 +161,15 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
             return MangasPage(listOf(manga), false)
         }
 
-        val mangas = document.select(searchMangaSelector())
-            .map { elementToManga(it) }
-            .filter { it.title.isNotBlank() }
-
-        return MangasPage(mangas, document.selectFirst(searchMangaNextPageSelector()) != null)
+        val mangas = document.select(LIST_ITEM_SELECTOR).mapNotNull { elementToManga(it) }
+        return MangasPage(mangas, document.selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
-    override fun searchMangaSelector(): String = "div.list-col"
+    override fun searchMangaSelector(): String = LIST_ITEM_SELECTOR
 
-    override fun searchMangaFromElement(element: Element): SManga = elementToManga(element)
+    override fun searchMangaFromElement(element: Element): SManga = requireManga(element)
 
-    override fun searchMangaNextPageSelector(): String = "link[rel=next]"
+    override fun searchMangaNextPageSelector(): String = NEXT_PAGE_SELECTOR
 
     // endregion
 
@@ -304,13 +305,19 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
         screen.addPreference(baseUrlPref)
     }
 
-    private fun elementToManga(element: Element): SManga {
-        val link = element.selectFirst("a[href*=/album/]") ?: return SManga.create()
+    /**
+     * 列表页里混着广告位（同样是 div.list-col，文本为 AD，没有 /album/ 链接）。
+     * 这类节点必须返回 null 被丢弃：若返回 url 未赋值的 SManga，宿主读取时会抛
+     * "lateinit property url has not been initialized"。
+     */
+    private fun elementToManga(element: Element): SManga? {
+        val link = element.selectFirst("a[href*=/album/]") ?: return null
         val img = link.selectFirst("img")
 
         val titleText = img?.attr("title")?.trim()?.ifBlank { null }
             ?: img?.attr("alt")?.trim()?.ifBlank { null }
             ?: link.text().trim()
+        if (titleText.isBlank()) return null
 
         val cover = img?.let { it.attr("data-original").ifBlank { it.attr("src") } }
             ?.takeIf { it.isNotBlank() && !it.contains("blank.jpg") }
@@ -320,6 +327,16 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
             title = titleText
             thumbnail_url = cover
         }
+    }
+
+    private fun requireManga(element: Element): SManga =
+        elementToManga(element)
+            ?: throw IllegalStateException("列表项缺少 /album/ 链接: ${element.className()}")
+
+    private fun mangaListParse(response: Response): MangasPage {
+        val document = response.asJsoup()
+        val mangas = document.select(LIST_ITEM_SELECTOR).mapNotNull { elementToManga(it) }
+        return MangasPage(mangas, document.selectFirst(NEXT_PAGE_SELECTOR) != null)
     }
 
     private fun toRelativePath(rawUrl: String): String {
@@ -334,6 +351,8 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private val ALBUM_ID_REGEX = Regex("""^\d{1,9}$""")
+        private const val LIST_ITEM_SELECTOR = "div.list-col:has(a[href*=/album/])"
+        private const val NEXT_PAGE_SELECTOR = "link[rel=next]"
         private val INFO_KEYWORDS = listOf("頁數", "上傳者", "页数", "上传者")
     }
 }
