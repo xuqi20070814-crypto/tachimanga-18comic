@@ -60,7 +60,7 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
     private fun preferences(): SharedPreferences? {
         cachedPreferences?.let { return it }
         val context = appContext() ?: return null
-        return context.getSharedPreferences("source_$id", Context.0)
+        return context.getSharedPreferences("source_$id", 0)
             .also { cachedPreferences = it }
     }
 
