@@ -31,6 +31,14 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      # debug 签名默认每次随机生成，会导致新 APK 覆盖安装时报签名不一致；
+      # 用固定缓存复用同一份 debug.keystore，保证可原地升级
+      - name: Cache debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Build extension APK
         run: gradle :src:zh:jmcomic:assembleDebug --no-daemon
 

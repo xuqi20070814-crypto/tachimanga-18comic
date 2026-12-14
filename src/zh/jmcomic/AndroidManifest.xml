@@ -1,13 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 宿主（Mihon / Tachiyomi 系）通过 reqFeatures 判断这是否为扩展 APK -->
+    <uses-feature android:name="tachiyomi.extension" />
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="18Comic (Ink)">
+        android:label="Tachiyomi: 18Comic (Ink)">
+
+        <!-- 入口类，宿主动态加载此类的全限定名 -->
         <meta-data
-            android:name="tachiyomi.extension"
+            android:name="tachiyomi.extension.class"
             android:value="${extClass}" />
+        <meta-data
+            android:name="tachiyomi.extension.nsfw"
+            android:value="1" />
+
     </application>
 
 </manifest>

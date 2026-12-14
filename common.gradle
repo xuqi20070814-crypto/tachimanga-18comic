@@ -16,7 +16,7 @@ android {
         versionCode extVersionCode
         versionName "1.4.${extVersionCode}"
 
-        // 供 AndroidManifest.xml 中的 tachiyomi.extension meta-data 使用
+        // 供 AndroidManifest.xml 的 tachiyomi.extension.class meta-data 使用
         manifestPlaceholders = [extClass: extClass]
     }
 
