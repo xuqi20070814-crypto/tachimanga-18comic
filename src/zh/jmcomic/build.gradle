@@ -1,7 +1,7 @@
 ext {
     extName = '18Comic (Ink)'
     extClass = '.JMComic'
-    extVersionCode = 2
+    extVersionCode = 3
     isNsfw = true
 }
 

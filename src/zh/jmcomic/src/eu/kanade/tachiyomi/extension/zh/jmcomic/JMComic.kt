@@ -75,6 +75,11 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
         return sharedPreferences
     }
 
+    private fun customCookie(): String? = preferences()
+        ?.getString(COOKIE_PREF, null)
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+
     override val id: Long = 181818181818181818L
 
     override val name: String = "18Comic (Ink)"
@@ -126,15 +131,40 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
         )
     }
 
+    /**
+     * 登录态：插件设置里填了自定义 Cookie 就覆盖宿主 CookieJar；
+     * 留空时直接放行，沿用宿主 WebView 登录写进 network.client CookieJar 的会话。
+     */
+    private val cookieInterceptor = Interceptor { chain ->
+        val cookie = customCookie()
+        if (cookie == null) {
+            chain.proceed(chain.request())
+        } else {
+            chain.proceed(
+                chain.request().newBuilder()
+                    .header("Cookie", cookie)
+                    .build(),
+            )
+        }
+    }
+
+    // cloudflareClient 由宿主 network.client 派生，自带 CookieJar / 登录态
     override val client: OkHttpClient = network.cloudflareClient.newBuilder()
+        .addInterceptor(cookieInterceptor)
         .addInterceptor(fallbackInterceptor)
         .addInterceptor(ImageInterceptor())
         .build()
 
-    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", USER_AGENT)
-        .add("Referer", "$baseUrl/")
-        .add("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8")
+    // 沿用宿主默认的 User-Agent（仅在宿主没提供时才补一个桌面 UA），避免与会话特征不一致
+    override fun headersBuilder(): Headers.Builder {
+        val builder = super.headersBuilder()
+        if (builder.build()["User-Agent"] == null) {
+            builder.add("User-Agent", FALLBACK_USER_AGENT)
+        }
+        return builder
+            .add("Referer", "$baseUrl/")
+            .add("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8")
+    }
 
     // region 热门 / 最新
 
@@ -337,7 +367,32 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
             }
         }
         screen.addPreference(baseUrlPref)
+
+        val cookiePref = EditTextPreference(screen.context).apply {
+            key = COOKIE_PREF
+            title = "手动 Cookie"
+            summary = cookieSummary(customCookie())
+            setDefaultValue("")
+            dialogTitle = "手动 Cookie"
+            dialogMessage = "粘贴浏览器或 WebView 里的 Cookie 请求头（形如 ipb_member_id=...; ipb_pass_hash=...）。\n" +
+                "留空则使用宿主 WebView 的登录态。"
+            setOnPreferenceChangeListener { preference, newValue ->
+                val cookie = (newValue as? String)?.trim().orEmpty()
+                preferences()?.edit()?.putString(COOKIE_PREF, cookie)?.apply()
+                (preference as? EditTextPreference)?.summary = cookieSummary(cookie.ifBlank { null })
+                Toast.makeText(
+                    screen.context,
+                    if (cookie.isEmpty()) "已清空，将使用 WebView 登录态" else "Cookie 已保存，重新搜索生效",
+                    Toast.LENGTH_LONG,
+                ).show()
+                true
+            }
+        }
+        screen.addPreference(cookiePref)
     }
+
+    private fun cookieSummary(cookie: String?): String =
+        if (cookie == null) "未配置，使用 WebView 登录态" else "已配置（${cookie.length} 字符）"
 
     /**
      * 列表页里混着广告位（同样是 div.list-col，文本为 AD，没有 /album/ 链接）。
@@ -381,7 +436,8 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
     companion object {
         private const val DEFAULT_BASE_URL = "https://18comic.ink"
         private const val BASE_URL_PREF = "overrideBaseUrl"
-        private const val USER_AGENT =
+        private const val COOKIE_PREF = "custom_cookie"
+        private const val FALLBACK_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         // 车号：430371、JM430371、jm:430371、jm-430371、jm 430371
