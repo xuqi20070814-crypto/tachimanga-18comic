@@ -39,6 +39,21 @@ jobs:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-v1
 
+      # 版本号只在 src/zh/jmcomic/build.gradle 维护，避免三处手改不同步
+      - name: Read extension version
+        id: version
+        run: |
+          CODE=$(grep -oP 'extVersionCode\s*=\s*\K\d+' src/zh/jmcomic/build.gradle)
+          if [ -z "$CODE" ]; then
+            echo "extVersionCode not found in build.gradle" >&2
+            exit 1
+          fi
+          {
+            echo "code=$CODE"
+            echo "name=1.4.$CODE"
+            echo "apk=tachiyomi-zh.jmcomic-v1.4.$CODE.apk"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build extension APK
         run: gradle :src:zh:jmcomic:assembleDebug --no-daemon
 
@@ -51,7 +66,7 @@ jobs:
             echo "APK not found" >&2
             exit 1
           fi
-          APK_NAME="tachiyomi-zh.jmcomic-v1.4.1.apk"
+          APK_NAME="${{ steps.version.outputs.apk }}"
           cp "$APK_FILE" "repo/apk/$APK_NAME"
           cp src/zh/jmcomic/res/mipmap-xxhdpi/ic_launcher.png \
              repo/icon/eu.kanade.tachiyomi.extension.zh.jmcomic.png
@@ -63,10 +78,10 @@ jobs:
             {
               "name": "Tachiyomi: 18Comic (Ink)",
               "pkg": "eu.kanade.tachiyomi.extension.zh.jmcomic",
-              "apk": "tachiyomi-zh.jmcomic-v1.4.1.apk",
+              "apk": "${{ steps.version.outputs.apk }}",
               "lang": "zh",
-              "code": 1,
-              "version": "1.4.1",
+              "code": ${{ steps.version.outputs.code }},
+              "version": "${{ steps.version.outputs.name }}",
               "nsfw": 1,
               "sources": [
                 {

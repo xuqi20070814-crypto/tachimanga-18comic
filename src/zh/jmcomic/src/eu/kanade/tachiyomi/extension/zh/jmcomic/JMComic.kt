@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.util.asJsoup
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -99,7 +100,34 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
             return value
         }
 
+    /**
+     * 车号直达时 /album/{id}/ 可能 404（例如用户其实在搜「2026」这类年份），
+     * 此时自动改发普通关键词搜索，避免整页弹错误。
+     */
+    private val fallbackInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        val response = chain.proceed(request)
+        val fallbackQuery = request.header(FALLBACK_QUERY_HEADER)
+
+        if (response.code != 404 || fallbackQuery.isNullOrBlank()) {
+            return@Interceptor response
+        }
+
+        response.close()
+        val searchUrl = "$baseUrl/search/photos".toHttpUrl().newBuilder()
+            .addQueryParameter("main_tag", "0")
+            .addQueryParameter("search_query", fallbackQuery)
+            .build()
+        chain.proceed(
+            request.newBuilder()
+                .url(searchUrl)
+                .removeHeader(FALLBACK_QUERY_HEADER)
+                .build(),
+        )
+    }
+
     override val client: OkHttpClient = network.cloudflareClient.newBuilder()
+        .addInterceptor(fallbackInterceptor)
         .addInterceptor(ImageInterceptor())
         .build()
 
@@ -138,10 +166,17 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
 
     override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
         val keyword = query.trim()
-        // 纯数字视为作品 ID，直接命中详情页
-        if (ALBUM_ID_REGEX.matches(keyword)) {
-            return GET("$baseUrl/album/$keyword/", headers)
+
+        // 车号直达：430371 / JM430371 / jm:430371 / jm-430371 都识别为作品 ID
+        val codeMatch = if (page == 1) JM_CODE_REGEX.matchEntire(keyword) else null
+        if (codeMatch != null) {
+            val albumId = codeMatch.groupValues[1]
+            return GET("$baseUrl/album/$albumId/", headers)
+                .newBuilder()
+                .header(FALLBACK_QUERY_HEADER, keyword)
+                .build()
         }
+
         val url = "$baseUrl/search/photos".toHttpUrl().newBuilder()
             .addQueryParameter("main_tag", "0")
             .addQueryParameter("search_query", keyword)
@@ -152,12 +187,11 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
 
     override fun searchMangaParse(response: Response): MangasPage {
         val document = response.asJsoup()
+        val path = response.request.url.encodedPath
 
-        // 数字查询返回的是详情页，包装成单条结果
-        if (document.selectFirst("h1#book-name, h1.book-name") != null) {
-            val manga = mangaDetailsParse(document).apply {
-                url = toRelativePath(response.request.url.toString())
-            }
+        // 车号直达命中详情页：包装成单条搜索结果
+        if (path.startsWith("/album/") && document.selectFirst(DETAIL_TITLE_SELECTOR) != null) {
+            val manga = mangaDetailsParse(document).apply { url = toRelativePath(path) }
             return MangasPage(listOf(manga), false)
         }
 
@@ -176,7 +210,7 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
     // region 详情
 
     override fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
-        title = document.selectFirst("h1#book-name, h1.book-name")
+        title = document.selectFirst(DETAIL_TITLE_SELECTOR)
             ?.text()
             ?.trim()
             ?.ifBlank { null }
@@ -350,7 +384,10 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        private val ALBUM_ID_REGEX = Regex("""^\d{1,9}$""")
+        // 车号：430371、JM430371、jm:430371、jm-430371、jm 430371
+        private val JM_CODE_REGEX = Regex("""^(?:jm[:\s-]*)?(\d+)$""", RegexOption.IGNORE_CASE)
+        private const val FALLBACK_QUERY_HEADER = "X-JM-Fallback-Query"
+        private const val DETAIL_TITLE_SELECTOR = "h1#book-name, h1.book-name"
         private const val LIST_ITEM_SELECTOR = "div.list-col:has(a[href*=/album/])"
         private const val NEXT_PAGE_SELECTOR = "link[rel=next]"
         private val INFO_KEYWORDS = listOf("頁數", "上傳者", "页数", "上传者")
