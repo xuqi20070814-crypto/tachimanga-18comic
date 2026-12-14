@@ -1,0 +1,8 @@
+ext {
+    extName = '18Comic (Ink)'
+    extClass = '.JMComic'
+    extVersionCode = 1
+    isNsfw = true
+}
+
+apply from: "$rootDir/common.gradle"

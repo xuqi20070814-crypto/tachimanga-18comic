@@ -1,0 +1,58 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+// :src:zh:jmcomic -> eu.kanade.tachiyomi.extension.zh.jmcomic
+def extPackage = 'eu.kanade.tachiyomi.extension' + project.path.replace(':src', '').replace(':', '.')
+
+android {
+    namespace extPackage
+    compileSdk 34
+    buildToolsVersion '34.0.0'
+
+    defaultConfig {
+        applicationId extPackage
+        minSdk 21
+        targetSdk 34
+        versionCode extVersionCode
+        versionName "1.4.${extVersionCode}"
+
+        // 供 AndroidManifest.xml 中的 tachiyomi.extension meta-data 使用
+        manifestPlaceholders = [extClass: extClass]
+    }
+
+    // 插件模块的源码与资源不在 AGP 默认位置
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['src']
+            res.srcDirs = ['res']
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    kotlinOptions {
+        jvmTarget = '1.8'
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // extensions-lib 与运行时库由宿主 App 提供，不能打进 APK
+    compileOnly 'com.github.tachiyomiorg:extensions-lib:1.4.4'
+    compileOnly 'org.jsoup:jsoup:1.17.2'
+    compileOnly 'com.squareup.okhttp3:okhttp:4.12.0'
+    compileOnly 'io.reactivex:rxjava:1.3.8'
+}

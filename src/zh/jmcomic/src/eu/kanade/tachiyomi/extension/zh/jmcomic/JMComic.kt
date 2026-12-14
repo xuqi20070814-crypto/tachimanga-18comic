@@ -1,0 +1,328 @@
+package eu.kanade.tachiyomi.extension.zh.jmcomic
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.widget.Toast
+import androidx.preference.EditTextPreference
+import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.MangasPage
+import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.online.ParsedHttpSource
+import eu.kanade.tachiyomi.util.asJsoup
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+
+class JMComic : ParsedHttpSource(), ConfigurableSource {
+
+    // 列表页 http://site/albums?o=mv&page=N
+    // 详情页 http://site/album/{aid}/{slug}
+    // 阅读页 http://site/photo/{aid}
+
+    @Volatile
+    private var cachedBaseUrl: String? = null
+
+    @Volatile
+    private var cachedContext: Context? = null
+
+    @Volatile
+    private var cachedPreferences: SharedPreferences? = null
+
+    /**
+     * 插件拿不到 App 注入的 Context，这里通过系统隐藏 API 取进程级 Application。
+     * 失败时静默退化为默认域名，不影响其他功能。
+     */
+    private fun appContext(): Context? {
+        cachedContext?.let { return it }
+        val context = runCatching {
+            Class.forName("android.app.AppGlobals")
+                .getMethod("getInitialApplication")
+                .invoke(null) as? Context
+        }.getOrNull() ?: runCatching {
+            Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication")
+                .invoke(null) as? Context
+        }.getOrNull()
+        cachedContext = context
+        return context
+    }
+
+    private fun preferences(): SharedPreferences? {
+        cachedPreferences?.let { return it }
+        val context = appContext() ?: return null
+        return context.getSharedPreferences("source_$id", Context.MODE_PRIVATE)
+            .also { cachedPreferences = it }
+    }
+
+    override val id: Long = 181818181818181818L
+
+    override val name: String = "18Comic (Ink)"
+
+    override val lang: String = "zh"
+
+    override val supportsLatest: Boolean = true
+
+    override val versionId: Int = 1
+
+    /**
+     * 官方镜像域名经常变动，用户可在插件设置里覆盖，无需重新编译 APK。
+     */
+    override val baseUrl: String
+        get() {
+            cachedBaseUrl?.let { return it }
+            val value = preferences()?.getString(BASE_URL_PREF, null)
+                ?.trim()
+                ?.trimEnd('/')
+                ?.takeIf { it.isNotBlank() && it.startsWith("http") }
+                ?: DEFAULT_BASE_URL
+            cachedBaseUrl = value
+            return value
+        }
+
+    override val client: OkHttpClient = network.cloudflareClient.newBuilder()
+        .addInterceptor(ImageInterceptor())
+        .build()
+
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .add("User-Agent", USER_AGENT)
+        .add("Referer", "$baseUrl/")
+        .add("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8")
+
+    // region 热门 / 最新
+
+    override fun popularMangaRequest(page: Int): Request =
+        GET("$baseUrl/albums?o=mv&page=$page", headers)
+
+    override fun popularMangaSelector(): String = "div.list-col"
+
+    override fun popularMangaFromElement(element: Element): SManga = elementToManga(element)
+
+    override fun popularMangaNextPageSelector(): String = "link[rel=next]"
+
+    override fun latestUpdatesRequest(page: Int): Request =
+        GET("$baseUrl/albums?o=mr&page=$page", headers)
+
+    override fun latestUpdatesSelector(): String = popularMangaSelector()
+
+    override fun latestUpdatesFromElement(element: Element): SManga = elementToManga(element)
+
+    override fun latestUpdatesNextPageSelector(): String = popularMangaNextPageSelector()
+
+    // endregion
+
+    // region 搜索
+
+    override fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request {
+        val keyword = query.trim()
+        // 纯数字视为作品 ID，直接命中详情页
+        if (ALBUM_ID_REGEX.matches(keyword)) {
+            return GET("$baseUrl/album/$keyword/", headers)
+        }
+        val url = "$baseUrl/search/photos".toHttpUrl().newBuilder()
+            .addQueryParameter("main_tag", "0")
+            .addQueryParameter("search_query", keyword)
+            .addQueryParameter("page", page.toString())
+            .build()
+        return GET(url, headers)
+    }
+
+    override fun searchMangaParse(response: Response): MangasPage {
+        val document = response.asJsoup()
+
+        // 数字查询返回的是详情页，包装成单条结果
+        if (document.selectFirst("h1#book-name, h1.book-name") != null) {
+            val manga = mangaDetailsParse(document).apply {
+                url = toRelativePath(response.request.url.toString())
+            }
+            return MangasPage(listOf(manga), false)
+        }
+
+        val mangas = document.select(searchMangaSelector())
+            .map { elementToManga(it) }
+            .filter { it.title.isNotBlank() }
+
+        return MangasPage(mangas, document.selectFirst(searchMangaNextPageSelector()) != null)
+    }
+
+    override fun searchMangaSelector(): String = "div.list-col"
+
+    override fun searchMangaFromElement(element: Element): SManga = elementToManga(element)
+
+    override fun searchMangaNextPageSelector(): String = "link[rel=next]"
+
+    // endregion
+
+    // region 详情
+
+    override fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
+        title = document.selectFirst("h1#book-name, h1.book-name")
+            ?.text()
+            ?.trim()
+            ?.ifBlank { null }
+            ?: document.title()
+
+        author = document.select("span[data-type=author] a")
+            .map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(", ")
+            .ifBlank { null }
+
+        val tags = document.select("span[data-type=tags] a").map { it.text().trim() } +
+            document.select("span[data-type=works] a").map { it.text().trim() }
+        genre = tags.filter { it.isNotEmpty() }.distinct().joinToString(", ").ifBlank { null }
+
+        description = buildDescription(document)
+
+        thumbnail_url = document.selectFirst("#album_photo_cover img, div.thumb-overlay img")
+            ?.let { it.attr("data-original").ifBlank { it.attr("src") } }
+            ?.takeIf { it.isNotBlank() && !it.contains("blank.jpg") }
+
+        status = SManga.UNKNOWN
+        initialized = true
+    }
+
+    private fun buildDescription(document: Document): String? = document
+        .select("div.p-t-5.p-b-5")
+        .map { it.text().trim() }
+        .filter { text -> text.isNotEmpty() && INFO_KEYWORDS.any { text.startsWith(it) } }
+        .distinct()
+        .joinToString("\n")
+        .ifBlank { null }
+
+    // endregion
+
+    // region 章节
+
+    override fun chapterListParse(response: Response): List<SChapter> {
+        val document = response.asJsoup()
+
+        val episodes = document.select(".episode a[href*=/photo/]")
+        if (episodes.size > 1) {
+            return episodes.mapIndexed { index, element ->
+                SChapter.create().apply {
+                    url = toRelativePath(element.absUrl("href").ifBlank { element.attr("href") })
+                    name = element.text().trim().ifBlank { "第${index + 1}話" }
+                    chapter_number = (index + 1).toFloat()
+                    date_upload = 0L
+                }
+            }.reversed()
+        }
+
+        val single = document.selectFirst("a.reading[href*=/photo/]")
+            ?: document.selectFirst(".read-block a[href*=/photo/]")
+            ?: document.selectFirst("#album_photo_cover a[href*=/photo/]")
+            ?: document.selectFirst("a[href*=/photo/]")
+            ?: return emptyList()
+
+        return listOf(
+            SChapter.create().apply {
+                url = toRelativePath(single.absUrl("href").ifBlank { single.attr("href") })
+                name = "全一話"
+                chapter_number = 1f
+                date_upload = 0L
+            },
+        )
+    }
+
+    override fun chapterListSelector(): String = ".episode a[href*=/photo/]"
+
+    override fun chapterFromElement(element: Element): SChapter = SChapter.create().apply {
+        url = toRelativePath(element.absUrl("href").ifBlank { element.attr("href") })
+        name = element.text().trim().ifBlank { "全一話" }
+        chapter_number = -1f
+        date_upload = 0L
+    }
+
+    // endregion
+
+    // region 阅读页
+
+    override fun pageListParse(document: Document): List<Page> = document
+        .select("div.scramble-page img")
+        .mapNotNull { img ->
+            img.absUrl("data-original")
+                .ifBlank { img.absUrl("src") }
+                .ifBlank { img.attr("data-original").ifBlank { img.attr("src") } }
+                .takeIf { it.contains("/media/photos/") }
+        }
+        .distinct()
+        .mapIndexed { index, imageUrl -> Page(index, document.location(), imageUrl) }
+
+    override fun imageUrlParse(document: Document): String {
+        val img = document.selectFirst("div.scramble-page img") ?: return ""
+        return img.absUrl("data-original").ifBlank { img.absUrl("src") }
+    }
+
+    // endregion
+
+    override fun getFilterList(): FilterList = FilterList()
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        val baseUrlPref = EditTextPreference(screen.context).apply {
+            key = BASE_URL_PREF
+            title = "覆盖网站域名"
+            summary = baseUrl
+            setDefaultValue(DEFAULT_BASE_URL)
+            dialogTitle = "网站域名"
+            dialogMessage = "默认：$DEFAULT_BASE_URL\n修改后需重启应用生效。"
+            setOnPreferenceChangeListener { preference, newValue ->
+                val url = (newValue as? String)?.trim().orEmpty()
+                if (url.toHttpUrlOrNull() == null) {
+                    Toast.makeText(screen.context, "域名无效，需以 http(s):// 开头", Toast.LENGTH_LONG).show()
+                    false
+                } else {
+                    preferences()?.edit()?.putString(BASE_URL_PREF, url)?.apply()
+                    cachedBaseUrl = null
+                    (preference as? EditTextPreference)?.summary = url.trimEnd('/')
+                    Toast.makeText(screen.context, "已保存，请重启应用以生效", Toast.LENGTH_LONG).show()
+                    true
+                }
+            }
+        }
+        screen.addPreference(baseUrlPref)
+    }
+
+    private fun elementToManga(element: Element): SManga {
+        val link = element.selectFirst("a[href*=/album/]") ?: return SManga.create()
+        val img = link.selectFirst("img")
+
+        val titleText = img?.attr("title")?.trim()?.ifBlank { null }
+            ?: img?.attr("alt")?.trim()?.ifBlank { null }
+            ?: link.text().trim()
+
+        val cover = img?.let { it.attr("data-original").ifBlank { it.attr("src") } }
+            ?.takeIf { it.isNotBlank() && !it.contains("blank.jpg") }
+
+        return SManga.create().apply {
+            url = toRelativePath(link.absUrl("href").ifBlank { link.attr("href") })
+            title = titleText
+            thumbnail_url = cover
+        }
+    }
+
+    private fun toRelativePath(rawUrl: String): String {
+        val path = rawUrl.toHttpUrlOrNull()?.encodedPath ?: rawUrl
+        return if (path.startsWith("/")) path else "/$path"
+    }
+
+    companion object {
+        private const val DEFAULT_BASE_URL = "https://18comic.ink"
+        private const val BASE_URL_PREF = "overrideBaseUrl"
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        private val ALBUM_ID_REGEX = Regex("""^\d{1,9}$""")
+        private val INFO_KEYWORDS = listOf("頁數", "上傳者")
+    }
+}
