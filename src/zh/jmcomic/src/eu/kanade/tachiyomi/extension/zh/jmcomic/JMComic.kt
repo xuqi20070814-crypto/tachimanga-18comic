@@ -57,11 +57,21 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
         return context
     }
 
+    /**
+     * extensions-lib 的 classes.jar 里带了一个空的 android.content.Context 存根，
+     * 会盖住真正的 android.jar，导致 context.getSharedPreferences(...) 编译报
+     * "Unresolved reference"。这里统一走反射调用（运行时解析到真实 Context）。
+     */
     private fun preferences(): SharedPreferences? {
         cachedPreferences?.let { return it }
         val context = appContext() ?: return null
-        return context.getSharedPreferences("source_$id", 0)
-            .also { cachedPreferences = it }
+        val sharedPreferences = runCatching {
+            context.javaClass
+                .getMethod("getSharedPreferences", String::class.java, Integer.TYPE)
+                .invoke(context, "source_$id", 0)
+        }.getOrNull() as? SharedPreferences ?: return null
+        cachedPreferences = sharedPreferences
+        return sharedPreferences
     }
 
     override val id: Long = 181818181818181818L
@@ -208,7 +218,8 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
         val document = response.asJsoup()
 
         val episodes = document.select(".episode a[href*=/photo/]")
-        if (episodes.size > 1) {
+        // 站点按「第1話 → 最新」升序输出，反转后对齐 Tachiyomi 的「最新在前」
+        if (episodes.isNotEmpty()) {
             return episodes.mapIndexed { index, element ->
                 SChapter.create().apply {
                     url = toRelativePath(element.absUrl("href").ifBlank { element.attr("href") })
@@ -323,6 +334,6 @@ class JMComic : ParsedHttpSource(), ConfigurableSource {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private val ALBUM_ID_REGEX = Regex("""^\d{1,9}$""")
-        private val INFO_KEYWORDS = listOf("頁數", "上傳者")
+        private val INFO_KEYWORDS = listOf("頁數", "上傳者", "页数", "上传者")
     }
 }
